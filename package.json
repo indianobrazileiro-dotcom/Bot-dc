@@ -1,7 +1,7 @@
 {
   "name": "meu-bot-discord",
   "version": "1.0.0",
-  "description": "Bot Discord com sistema completo de música",
+  "description": "Bot Discord com sistema de música",
   "main": "index.js",
   "scripts": {
     "start": "node index.js"
