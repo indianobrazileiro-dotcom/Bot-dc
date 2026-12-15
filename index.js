@@ -29,6 +29,8 @@ const {
 
 const { processarExperiencia } = require('./sistemas/experiencia');
 
+const { atenderMusica } = require('./sistemas/musica');
+
 const {
   publicarSugestao,
   atenderSugestao
@@ -181,6 +183,9 @@ client.on('messageCreate', async message => {
   const comando = message.content.trim().toLowerCase();
 
   try {
+    // MÚSICA
+    if (await atenderMusica(message)) return;
+
     // EXPERIÊNCIA E RANKING
     if (await processarExperiencia(message)) return;
 
@@ -205,6 +210,7 @@ client.on('messageCreate', async message => {
     if (comando === '!ajuda') {
       return message.reply(
         '**🤖 CENTRAL DE COMANDOS**\n\n' +
+
         '**⚙️ GERAIS**\n' +
         '`!ping` — testar o bot\n' +
         '`!ajuda` — mostrar comandos\n' +
@@ -226,6 +232,16 @@ client.on('messageCreate', async message => {
         '`!paineltickets` — painel de atendimento\n' +
         '`!painelcargos` — painel de cargos\n' +
         '`!sugerir texto` — enviar sugestão\n\n' +
+
+        '**🎵 MÚSICA**\n' +
+        '`!play` — reproduzir áudio anexado\n' +
+        '`!pausar` — pausar música\n' +
+        '`!continuar` — continuar reprodução\n' +
+        '`!pular` — próxima música\n' +
+        '`!fila` — visualizar fila\n' +
+        '`!volume 50` — ajustar volume\n' +
+        '`!parar` — limpar reprodução\n' +
+        '`!sair` — desconectar o bot\n\n' +
 
         '**🏆 EXPERIÊNCIA**\n' +
         '`!perfil` — ver seu perfil\n' +
