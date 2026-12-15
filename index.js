@@ -19,6 +19,8 @@ const {
   atenderPainelAdmin
 } = require('./sistemas/admin');
 
+const { processarExperiencia } = require('./sistemas/experiencia');
+
 const client = new Client({
   intents: [
     GatewayIntentBits.Guilds,
@@ -42,9 +44,7 @@ async function publicarPainel(canal, titulo, funcao) {
     m.embeds.some(e => e.title === titulo)
   );
 
-  if (existente) {
-    return false;
-  }
+  if (existente) return false;
 
   await funcao(canal);
   return true;
@@ -90,6 +90,9 @@ client.on('messageCreate', async message => {
   const comando = message.content.trim().toLowerCase();
 
   try {
+    // SISTEMA DE EXPERIÊNCIA
+    if (await processarExperiencia(message)) return;
+
     if (comando === '!ping') {
       return message.reply('🏓 Pong! O bot está funcionando!');
     }
@@ -106,7 +109,15 @@ client.on('messageCreate', async message => {
         '`!painelcargos` — painel de cargos\n' +
         '`!anunciar mensagem` — publicar anúncio\n' +
         '`!limpar quantidade` — limpar mensagens\n' +
-        '`!advertir @membro motivo` — advertir membro'
+        '`!advertir @membro motivo` — advertir membro\n' +
+        '`!historico @membro` — consultar advertências\n' +
+        '`!timeout @membro minutos motivo` — timeout\n' +
+        '`!expulsar @membro motivo` — expulsar membro\n' +
+        '`!banir @membro motivo` — banir membro\n\n' +
+        '**🏆 EXPERIÊNCIA E RANKING**\n' +
+        '`!perfil` — ver seu perfil e nível\n' +
+        '`!nivel @membro` — consultar nível\n' +
+        '`!ranking` — ranking dos 10 melhores'
       );
     }
 
