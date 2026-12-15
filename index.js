@@ -28,7 +28,11 @@ const {
 } = require('./sistemas/painel_comandos');
 
 const { processarExperiencia } = require('./sistemas/experiencia');
+
 const { atenderMusica } = require('./sistemas/musica');
+
+// NOVO: PLAYLIST
+const { atenderPlaylist } = require('./sistemas/playlist');
 
 const {
   publicarSugestao,
@@ -117,6 +121,7 @@ client.once('ready', () => {
   console.log(`✅ Bot conectado como ${client.user.tag}`);
   console.log('🚀 Sistemas carregados!');
   console.log('🎵 Sistema de música carregado!');
+  console.log('📃 Sistema de playlists carregado!');
   console.log('🔊 Monitoramento de canais de voz ativado!');
 
   iniciarLogs(client);
@@ -188,6 +193,9 @@ client.on('messageCreate', async message => {
   const comando = message.content.trim().toLowerCase();
 
   try {
+    // PLAYLIST DO SPOTIFY
+    if (await atenderPlaylist(message)) return;
+
     // MÚSICA
     if (await atenderMusica(message)) return;
 
@@ -235,13 +243,14 @@ client.on('messageCreate', async message => {
         '**🎫 COMUNIDADE**\n' +
         '`!painel` — painel da comunidade\n' +
         '`!paineltickets` — painel de atendimento\n' +
-        '`!painelcargos` — painel de tickets\n' +
+        '`!painelcargos` — painel de cargos\n' +
         '`!sugerir texto` — enviar sugestão\n\n' +
 
         '**🎵 MÚSICA**\n' +
         '`!play nome` — pesquisar e tocar música\n' +
         '`!buscar nome` — pesquisar músicas\n' +
         '`!tocar 1` — escolher resultado\n' +
+        '`!playlist link` — importar playlist pública\n' +
         '`!fila` — visualizar fila\n' +
         '`!pausar` — pausar música\n' +
         '`!continuar` — continuar música\n' +
