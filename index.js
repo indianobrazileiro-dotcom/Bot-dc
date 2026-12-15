@@ -1,3 +1,6 @@
+const fs = require('fs');
+const path = require('path');
+
 const {
   Client,
   GatewayIntentBits,
@@ -20,6 +23,53 @@ const {
 } = require('./sistemas/admin');
 
 const { processarExperiencia } = require('./sistemas/experiencia');
+
+const {
+  publicarSugestao,
+  atenderSugestao
+} = require('./sistemas/sugestoes');
+
+// =====================================
+// CARREGADOR DE FUTUROS SISTEMAS
+// =====================================
+
+const pastaAutomaticos = path.join(
+  __dirname,
+  'sistemas',
+  'automaticos'
+);
+
+if (!fs.existsSync(pastaAutomaticos)) {
+  fs.mkdirSync(pastaAutomaticos, { recursive: true });
+}
+
+const sistemasAutomaticos = [];
+
+function carregarSistemasAutomaticos() {
+  const arquivos = fs.readdirSync(pastaAutomaticos)
+    .filter(arquivo => arquivo.endsWith('.js'));
+
+  for (const arquivo of arquivos) {
+    try {
+      const caminho = path.join(pastaAutomaticos, arquivo);
+      delete require.cache[require.resolve(caminho)];
+
+      const sistema = require(caminho);
+
+      sistemasAutomaticos.push(sistema);
+
+      console.log(`✅ Sistema automático carregado: ${arquivo}`);
+    } catch (erro) {
+      console.error(`❌ Erro ao carregar ${arquivo}:`, erro);
+    }
+  }
+}
+
+carregarSistemasAutomaticos();
+
+// =====================================
+// BOT
+// =====================================
 
 const client = new Client({
   intents: [
@@ -50,11 +100,30 @@ async function publicarPainel(canal, titulo, funcao) {
   return true;
 }
 
+// =====================================
+// INICIALIZAÇÃO
+// =====================================
+
 client.once('ready', () => {
   console.log(`✅ Bot conectado como ${client.user.tag}`);
   console.log('🚀 Sistemas carregados com sucesso!');
+
   iniciarLogs(client);
+
+  for (const sistema of sistemasAutomaticos) {
+    if (typeof sistema.iniciar === 'function') {
+      try {
+        sistema.iniciar(client);
+      } catch (erro) {
+        console.error('Erro ao iniciar sistema automático:', erro);
+      }
+    }
+  }
 });
+
+// =====================================
+// BOAS-VINDAS
+// =====================================
 
 client.on('guildMemberAdd', async member => {
   try {
@@ -64,6 +133,10 @@ client.on('guildMemberAdd', async member => {
   }
 });
 
+// =====================================
+// BOTÕES
+// =====================================
+
 client.on('interactionCreate', async interaction => {
   try {
     if (!interaction.isButton()) return;
@@ -71,6 +144,15 @@ client.on('interactionCreate', async interaction => {
     if (await atenderPainelAdmin(interaction)) return;
     if (await atenderTicket(interaction)) return;
     if (await atenderCargo(interaction)) return;
+    if (await atenderSugestao(interaction)) return;
+
+    for (const sistema of sistemasAutomaticos) {
+      if (typeof sistema.atenderInteracao === 'function') {
+        const atendido = await sistema.atenderInteracao(interaction);
+
+        if (atendido) return;
+      }
+    }
 
   } catch (erro) {
     console.error('Erro nos botões:', erro);
@@ -84,29 +166,47 @@ client.on('interactionCreate', async interaction => {
   }
 });
 
+// =====================================
+// MENSAGENS E COMANDOS
+// =====================================
+
 client.on('messageCreate', async message => {
   if (message.author.bot || !message.guild) return;
 
   const comando = message.content.trim().toLowerCase();
 
   try {
-    // SISTEMA DE EXPERIÊNCIA
+    // EXPERIÊNCIA E RANKING
     if (await processarExperiencia(message)) return;
 
+    // SUGESTÕES
+    if (await publicarSugestao(message)) return;
+
+    // FUTUROS SISTEMAS AUTOMÁTICOS
+    for (const sistema of sistemasAutomaticos) {
+      if (typeof sistema.processarMensagem === 'function') {
+        const atendido = await sistema.processarMensagem(message);
+
+        if (atendido) return;
+      }
+    }
+
+    // PING
     if (comando === '!ping') {
       return message.reply('🏓 Pong! O bot está funcionando!');
     }
 
+    // AJUDA
     if (comando === '!ajuda') {
       return message.reply(
         '**🤖 CENTRAL DE COMANDOS**\n\n' +
+        '**⚙️ GERAIS**\n' +
         '`!ping` — testar o bot\n' +
         '`!ajuda` — mostrar comandos\n' +
-        '`!configurarservidor` — organizar servidor\n' +
+        '`!configurarservidor` — organizar servidor\n\n' +
+
+        '**🛡️ ADMINISTRAÇÃO**\n' +
         '`!admin` — painel administrativo\n' +
-        '`!painel` — painel da comunidade\n' +
-        '`!paineltickets` — painel de atendimento\n' +
-        '`!painelcargos` — painel de cargos\n' +
         '`!anunciar mensagem` — publicar anúncio\n' +
         '`!limpar quantidade` — limpar mensagens\n' +
         '`!advertir @membro motivo` — advertir membro\n' +
@@ -114,13 +214,21 @@ client.on('messageCreate', async message => {
         '`!timeout @membro minutos motivo` — timeout\n' +
         '`!expulsar @membro motivo` — expulsar membro\n' +
         '`!banir @membro motivo` — banir membro\n\n' +
-        '**🏆 EXPERIÊNCIA E RANKING**\n' +
-        '`!perfil` — ver seu perfil e nível\n' +
+
+        '**🎫 COMUNIDADE**\n' +
+        '`!painel` — painel da comunidade\n' +
+        '`!paineltickets` — painel de atendimento\n' +
+        '`!painelcargos` — painel de cargos\n' +
+        '`!sugerir texto` — enviar sugestão\n\n' +
+
+        '**🏆 EXPERIÊNCIA**\n' +
+        '`!perfil` — ver seu perfil\n' +
         '`!nivel @membro` — consultar nível\n' +
         '`!ranking` — ranking dos 10 melhores'
       );
     }
 
+    // COMANDOS RESTRITOS
     const comandosAdmin = [
       '!configurarservidor',
       '!admin',
@@ -135,11 +243,13 @@ client.on('messageCreate', async message => {
       );
     }
 
+    // ORGANIZAR SERVIDOR
     if (comando === '!configurarservidor') {
       await configurarServidor(message);
       return;
     }
 
+    // PAINEL ADMINISTRATIVO
     if (comando === '!admin') {
       const canal = message.guild.channels.cache.find(
         c => c.name === '⚙️・comandos-admin'
@@ -162,6 +272,7 @@ client.on('messageCreate', async message => {
       );
     }
 
+    // PAINEL DE TICKETS
     if (comando === '!paineltickets') {
       const canal = message.guild.channels.cache.find(
         c => c.name === '🎫・abrir-ticket'
@@ -178,10 +289,13 @@ client.on('messageCreate', async message => {
       );
 
       return message.reply(
-        criado ? `✅ Painel publicado em ${canal}.` : 'ℹ️ O painel já está publicado.'
+        criado
+          ? `✅ Painel publicado em ${canal}.`
+          : 'ℹ️ O painel já está publicado.'
       );
     }
 
+    // PAINEL DE CARGOS
     if (comando === '!painelcargos') {
       const canal = message.guild.channels.cache.find(
         c => c.name === '🎭・cargos'
@@ -198,10 +312,13 @@ client.on('messageCreate', async message => {
       );
 
       return message.reply(
-        criado ? `✅ Painel publicado em ${canal}.` : 'ℹ️ O painel já está publicado.'
+        criado
+          ? `✅ Painel publicado em ${canal}.`
+          : 'ℹ️ O painel já está publicado.'
       );
     }
 
+    // PAINEL DA COMUNIDADE
     if (comando === '!painel') {
       const canal = message.guild.channels.cache.find(
         c => c.name === 'ℹ️・informações'
@@ -218,11 +335,16 @@ client.on('messageCreate', async message => {
       );
 
       return message.reply(
-        criado ? `✅ Painel publicado em ${canal}.` : 'ℹ️ O painel já está publicado.'
+        criado
+          ? `✅ Painel publicado em ${canal}.`
+          : 'ℹ️ O painel já está publicado.'
       );
     }
 
+    // MODERAÇÃO
     if (await moderar(message)) return;
+
+    // ANÚNCIOS
     if (await anunciar(message)) return;
 
   } catch (erro) {
@@ -233,6 +355,10 @@ client.on('messageCreate', async message => {
     ).catch(() => {});
   }
 });
+
+// =====================================
+// TOKEN E LOGIN
+// =====================================
 
 if (!process.env.DISCORD_TOKEN) {
   console.error('❌ DISCORD_TOKEN não foi configurado no Render.');
