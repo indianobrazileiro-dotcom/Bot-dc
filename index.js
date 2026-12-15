@@ -113,6 +113,7 @@ async function publicarPainel(canal, titulo, funcao) {
 client.once('ready', () => {
   console.log(`✅ Bot conectado como ${client.user.tag}`);
   console.log('🚀 Sistemas carregados com sucesso!');
+  console.log('🎵 Sistema de música carregado!');
 
   iniciarLogs(client);
 
@@ -183,7 +184,7 @@ client.on('messageCreate', async message => {
   const comando = message.content.trim().toLowerCase();
 
   try {
-    // MÚSICA
+    // SISTEMA DE MÚSICA
     if (await atenderMusica(message)) return;
 
     // EXPERIÊNCIA E RANKING
@@ -234,11 +235,13 @@ client.on('messageCreate', async message => {
         '`!sugerir texto` — enviar sugestão\n\n' +
 
         '**🎵 MÚSICA**\n' +
-        '`!play` — reproduzir áudio anexado\n' +
+        '`!play nome` — pesquisar e tocar música\n' +
+        '`!buscar nome` — pesquisar e escolher resultado\n' +
+        '`!tocar 1` — escolher resultado da pesquisa\n' +
+        '`!fila` — visualizar fila\n' +
         '`!pausar` — pausar música\n' +
         '`!continuar` — continuar reprodução\n' +
         '`!pular` — próxima música\n' +
-        '`!fila` — visualizar fila\n' +
         '`!volume 50` — ajustar volume\n' +
         '`!parar` — limpar reprodução\n' +
         '`!sair` — desconectar o bot\n\n' +
