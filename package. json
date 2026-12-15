@@ -1,0 +1,11 @@
+{
+  "name": "meu-bot-discord",
+  "version": "1.0.0",
+  "description": "Um bot simples para Discord",
+  "main": "index.js",
+  "dependencies": {
+    "discord.js": "^14.14.0"
+  }
+}```
+
+Toque no botão de copiar e cole no campo de conteúdo do arquivo lá no GitHub. Quando terminar, me avisa!
