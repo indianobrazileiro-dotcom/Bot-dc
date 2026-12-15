@@ -28,7 +28,6 @@ const {
 } = require('./sistemas/painel_comandos');
 
 const { processarExperiencia } = require('./sistemas/experiencia');
-
 const { atenderMusica } = require('./sistemas/musica');
 
 const {
@@ -37,7 +36,7 @@ const {
 } = require('./sistemas/sugestoes');
 
 // =====================================
-// CARREGADOR DE FUTUROS SISTEMAS
+// SISTEMAS AUTOMÁTICOS
 // =====================================
 
 const pastaAutomaticos = path.join(
@@ -59,9 +58,8 @@ function carregarSistemasAutomaticos() {
   for (const arquivo of arquivos) {
     try {
       const caminho = path.join(pastaAutomaticos, arquivo);
-      delete require.cache[require.resolve(caminho)];
-
       const sistema = require(caminho);
+
       sistemasAutomaticos.push(sistema);
 
       console.log(`✅ Sistema automático carregado: ${arquivo}`);
@@ -74,7 +72,7 @@ function carregarSistemasAutomaticos() {
 carregarSistemasAutomaticos();
 
 // =====================================
-// BOT
+// CLIENT DO DISCORD
 // =====================================
 
 const client = new Client({
@@ -82,9 +80,14 @@ const client = new Client({
     GatewayIntentBits.Guilds,
     GatewayIntentBits.GuildMessages,
     GatewayIntentBits.MessageContent,
-    GatewayIntentBits.GuildMembers
+    GatewayIntentBits.GuildMembers,
+    GatewayIntentBits.GuildVoiceStates
   ]
 });
+
+// =====================================
+// FUNÇÕES AUXILIARES
+// =====================================
 
 function ehAdministrador(message) {
   return message.member?.permissions.has(
@@ -112,8 +115,9 @@ async function publicarPainel(canal, titulo, funcao) {
 
 client.once('ready', () => {
   console.log(`✅ Bot conectado como ${client.user.tag}`);
-  console.log('🚀 Sistemas carregados com sucesso!');
+  console.log('🚀 Sistemas carregados!');
   console.log('🎵 Sistema de música carregado!');
+  console.log('🔊 Monitoramento de canais de voz ativado!');
 
   iniciarLogs(client);
 
@@ -141,7 +145,7 @@ client.on('guildMemberAdd', async member => {
 });
 
 // =====================================
-// BOTÕES
+// BOTÕES E INTERAÇÕES
 // =====================================
 
 client.on('interactionCreate', async interaction => {
@@ -184,16 +188,16 @@ client.on('messageCreate', async message => {
   const comando = message.content.trim().toLowerCase();
 
   try {
-    // SISTEMA DE MÚSICA
+    // MÚSICA
     if (await atenderMusica(message)) return;
 
-    // EXPERIÊNCIA E RANKING
+    // EXPERIÊNCIA
     if (await processarExperiencia(message)) return;
 
     // SUGESTÕES
     if (await publicarSugestao(message)) return;
 
-    // FUTUROS SISTEMAS AUTOMÁTICOS
+    // SISTEMAS AUTOMÁTICOS
     for (const sistema of sistemasAutomaticos) {
       if (typeof sistema.processarMensagem === 'function') {
         const atendido = await sistema.processarMensagem(message);
@@ -216,7 +220,7 @@ client.on('messageCreate', async message => {
         '`!ping` — testar o bot\n' +
         '`!ajuda` — mostrar comandos\n' +
         '`!configurarservidor` — organizar servidor\n' +
-        '`!painelcomandos` — abrir central de comandos\n\n' +
+        '`!painelcomandos` — central de comandos\n\n' +
 
         '**🛡️ ADMINISTRAÇÃO**\n' +
         '`!admin` — painel administrativo\n' +
@@ -231,19 +235,19 @@ client.on('messageCreate', async message => {
         '**🎫 COMUNIDADE**\n' +
         '`!painel` — painel da comunidade\n' +
         '`!paineltickets` — painel de atendimento\n' +
-        '`!painelcargos` — painel de cargos\n' +
+        '`!painelcargos` — painel de tickets\n' +
         '`!sugerir texto` — enviar sugestão\n\n' +
 
         '**🎵 MÚSICA**\n' +
         '`!play nome` — pesquisar e tocar música\n' +
-        '`!buscar nome` — pesquisar e escolher resultado\n' +
-        '`!tocar 1` — escolher resultado da pesquisa\n' +
+        '`!buscar nome` — pesquisar músicas\n' +
+        '`!tocar 1` — escolher resultado\n' +
         '`!fila` — visualizar fila\n' +
         '`!pausar` — pausar música\n' +
-        '`!continuar` — continuar reprodução\n' +
+        '`!continuar` — continuar música\n' +
         '`!pular` — próxima música\n' +
         '`!volume 50` — ajustar volume\n' +
-        '`!parar` — limpar reprodução\n' +
+        '`!parar` — encerrar reprodução\n' +
         '`!sair` — desconectar o bot\n\n' +
 
         '**🏆 EXPERIÊNCIA**\n' +
@@ -269,7 +273,7 @@ client.on('messageCreate', async message => {
       );
     }
 
-    // ORGANIZAR SERVIDOR
+    // CONFIGURAR SERVIDOR
     if (comando === '!configurarservidor') {
       await configurarServidor(message);
       return;
@@ -311,7 +315,9 @@ client.on('messageCreate', async message => {
       );
 
       if (!canal) {
-        return message.reply('Não encontrei o canal de comandos da equipe.');
+        return message.reply(
+          '❌ Não encontrei o canal de comandos da equipe.'
+        );
       }
 
       const criado = await publicarPainel(
@@ -412,7 +418,7 @@ client.on('messageCreate', async message => {
 });
 
 // =====================================
-// TOKEN E LOGIN
+// LOGIN
 // =====================================
 
 if (!process.env.DISCORD_TOKEN) {
