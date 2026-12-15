@@ -4,20 +4,21 @@ const {
   PermissionFlagsBits
 } = require('discord.js');
 
-// IMPORTAÇÃO DOS SISTEMAS
 const { configurarServidor } = require('./configuracao');
 
 const { boasVindas } = require('./sistemas/boas-vindas');
-const { atenderTicket } = require('./sistemas/tickets');
-const { atenderCargo } = require('./sistemas/cargos');
+const { atenderTicket, criarPainelTickets } = require('./sistemas/tickets');
+const { atenderCargo, criarPainelCargos } = require('./sistemas/cargos');
 const { moderar } = require('./sistemas/moderacao');
 const { anunciar } = require('./sistemas/anuncios');
 const { iniciarLogs } = require('./sistemas/logs');
 const { criarPainel } = require('./sistemas/painel');
-const { criarPainelTickets } = require('./sistemas/tickets');
-const { criarPainelCargos } = require('./sistemas/cargos');
 
-// CONFIGURAÇÃO DO BOT
+const {
+  criarPainelAdmin,
+  atenderPainelAdmin
+} = require('./sistemas/admin');
+
 const client = new Client({
   intents: [
     GatewayIntentBits.Guilds,
@@ -27,14 +28,12 @@ const client = new Client({
   ]
 });
 
-// VERIFICAÇÃO DE ADMINISTRADOR
 function ehAdministrador(message) {
   return message.member?.permissions.has(
     PermissionFlagsBits.Administrator
   );
 }
 
-// EVITAR PUBLICAR PAINÉIS DUPLICADOS
 async function publicarPainel(canal, titulo, funcao) {
   const mensagens = await canal.messages.fetch({ limit: 50 });
 
@@ -44,21 +43,19 @@ async function publicarPainel(canal, titulo, funcao) {
   );
 
   if (existente) {
-    return canal.send('ℹ️ Esse painel já está publicado neste canal.');
+    return false;
   }
 
-  return funcao(canal);
+  await funcao(canal);
+  return true;
 }
 
-// BOT LIGADO
 client.once('ready', () => {
   console.log(`✅ Bot conectado como ${client.user.tag}`);
   console.log('🚀 Sistemas carregados com sucesso!');
-
   iniciarLogs(client);
 });
 
-// BOAS-VINDAS AUTOMÁTICAS
 client.on('guildMemberAdd', async member => {
   try {
     await boasVindas(member);
@@ -67,16 +64,13 @@ client.on('guildMemberAdd', async member => {
   }
 });
 
-// BOTÕES E INTERAÇÕES
 client.on('interactionCreate', async interaction => {
   try {
     if (!interaction.isButton()) return;
 
-    const ticketAtendido = await atenderTicket(interaction);
-    if (ticketAtendido) return;
-
-    const cargoAtendido = await atenderCargo(interaction);
-    if (cargoAtendido) return;
+    if (await atenderPainelAdmin(interaction)) return;
+    if (await atenderTicket(interaction)) return;
+    if (await atenderCargo(interaction)) return;
 
   } catch (erro) {
     console.error('Erro nos botões:', erro);
@@ -90,53 +84,73 @@ client.on('interactionCreate', async interaction => {
   }
 });
 
-// COMANDOS DE TEXTO
 client.on('messageCreate', async message => {
   if (message.author.bot || !message.guild) return;
 
   const comando = message.content.trim().toLowerCase();
 
   try {
-    // TESTE DO BOT
     if (comando === '!ping') {
       return message.reply('🏓 Pong! O bot está funcionando!');
     }
 
-    // AJUDA
     if (comando === '!ajuda') {
       return message.reply(
         '**🤖 CENTRAL DE COMANDOS**\n\n' +
         '`!ping` — testar o bot\n' +
         '`!ajuda` — mostrar comandos\n' +
-        '`!configurarservidor` — organizar o servidor\n' +
-        '`!paineltickets` — publicar painel de atendimento\n' +
-        '`!painelcargos` — publicar painel de cargos\n' +
-        '`!painel` — publicar painel da comunidade\n' +
+        '`!configurarservidor` — organizar servidor\n' +
+        '`!admin` — painel administrativo\n' +
+        '`!painel` — painel da comunidade\n' +
+        '`!paineltickets` — painel de atendimento\n' +
+        '`!painelcargos` — painel de cargos\n' +
         '`!anunciar mensagem` — publicar anúncio\n' +
         '`!limpar quantidade` — limpar mensagens\n' +
         '`!advertir @membro motivo` — advertir membro'
       );
     }
 
-    // COMANDOS EXCLUSIVOS DE ADMINISTRADORES
-    if (
-      comando === '!configurarservidor' ||
-      comando === '!paineltickets' ||
-      comando === '!painelcargos' ||
-      comando === '!painel'
-    ) {
-      if (!ehAdministrador(message)) {
-        return message.reply('⛔ Somente administradores podem usar esse comando.');
-      }
+    const comandosAdmin = [
+      '!configurarservidor',
+      '!admin',
+      '!painel',
+      '!paineltickets',
+      '!painelcargos'
+    ];
+
+    if (comandosAdmin.includes(comando) && !ehAdministrador(message)) {
+      return message.reply(
+        '⛔ Somente administradores podem usar esse comando.'
+      );
     }
 
-    // ORGANIZAR SERVIDOR
     if (comando === '!configurarservidor') {
       await configurarServidor(message);
       return;
     }
 
-    // PUBLICAR PAINEL DE TICKETS
+    if (comando === '!admin') {
+      const canal = message.guild.channels.cache.find(
+        c => c.name === '⚙️・comandos-admin'
+      );
+
+      if (!canal) {
+        return message.reply('Não encontrei o canal de comandos da equipe.');
+      }
+
+      const criado = await publicarPainel(
+        canal,
+        '🛡️ CENTRAL ADMINISTRATIVA',
+        criarPainelAdmin
+      );
+
+      return message.reply(
+        criado
+          ? `✅ Painel administrativo publicado em ${canal}.`
+          : `ℹ️ O painel administrativo já está publicado em ${canal}.`
+      );
+    }
+
     if (comando === '!paineltickets') {
       const canal = message.guild.channels.cache.find(
         c => c.name === '🎫・abrir-ticket'
@@ -146,16 +160,17 @@ client.on('messageCreate', async message => {
         return message.reply('Não encontrei o canal de abrir tickets.');
       }
 
-      await publicarPainel(
+      const criado = await publicarPainel(
         canal,
         '🎫 CENTRAL DE ATENDIMENTO',
         criarPainelTickets
       );
 
-      return message.reply(`Painel de tickets conferido em ${canal}.`);
+      return message.reply(
+        criado ? `✅ Painel publicado em ${canal}.` : 'ℹ️ O painel já está publicado.'
+      );
     }
 
-    // PUBLICAR PAINEL DE CARGOS
     if (comando === '!painelcargos') {
       const canal = message.guild.channels.cache.find(
         c => c.name === '🎭・cargos'
@@ -165,16 +180,17 @@ client.on('messageCreate', async message => {
         return message.reply('Não encontrei o canal de cargos.');
       }
 
-      await publicarPainel(
+      const criado = await publicarPainel(
         canal,
         '🎭 ESCOLHA SEUS CARGOS',
         criarPainelCargos
       );
 
-      return message.reply(`Painel de cargos conferido em ${canal}.`);
+      return message.reply(
+        criado ? `✅ Painel publicado em ${canal}.` : 'ℹ️ O painel já está publicado.'
+      );
     }
 
-    // PUBLICAR PAINEL GERAL
     if (comando === '!painel') {
       const canal = message.guild.channels.cache.find(
         c => c.name === 'ℹ️・informações'
@@ -184,22 +200,19 @@ client.on('messageCreate', async message => {
         return message.reply('Não encontrei o canal de informações.');
       }
 
-      await publicarPainel(
+      const criado = await publicarPainel(
         canal,
         '🎮 CENTRAL DA COMUNIDADE',
         criarPainel
       );
 
-      return message.reply(`Painel da comunidade conferido em ${canal}.`);
+      return message.reply(
+        criado ? `✅ Painel publicado em ${canal}.` : 'ℹ️ O painel já está publicado.'
+      );
     }
 
-    // MODERAÇÃO
-    const moderacaoAtendida = await moderar(message);
-    if (moderacaoAtendida) return;
-
-    // ANÚNCIOS
-    const anuncioAtendido = await anunciar(message);
-    if (anuncioAtendido) return;
+    if (await moderar(message)) return;
+    if (await anunciar(message)) return;
 
   } catch (erro) {
     console.error('Erro ao executar comando:', erro);
@@ -210,7 +223,6 @@ client.on('messageCreate', async message => {
   }
 });
 
-// CONEXÃO SEGURA
 if (!process.env.DISCORD_TOKEN) {
   console.error('❌ DISCORD_TOKEN não foi configurado no Render.');
   process.exit(1);
