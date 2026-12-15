@@ -10,6 +10,7 @@ const {
 } = require('@discordjs/voice');
 
 const { spawn } = require('node:child_process');
+const { Readable } = require('node:stream');
 const ffmpegPath = require('ffmpeg-static');
 
 const API = 'https://api.audius.co/v1';
@@ -17,11 +18,18 @@ const API = 'https://api.audius.co/v1';
 const filas = new Map();
 const pesquisas = new Map();
 
+function headersAudius() {
+  const headers = {};
+  if (process.env.AUDIUS_API_KEY) {
+    headers['x-api-key'] = process.env.AUDIUS_API_KEY;
+  }
+  return headers;
+}
+
 function formatarTempo(segundos) {
   const s = Number(segundos) || 0;
   const minutos = Math.floor(s / 60);
   const resto = Math.floor(s % 60);
-
   return `${minutos}:${String(resto).padStart(2, '0')}`;
 }
 
@@ -32,25 +40,24 @@ async function pesquisarMusicas(termo) {
   url.searchParams.set('limit', '5');
   url.searchParams.set('sort_method', 'relevant');
 
-  const headers = {};
-
-  if (process.env.AUDIUS_API_KEY) {
-    headers['x-api-key'] = process.env.AUDIUS_API_KEY;
-  }
-
   const resposta = await fetch(url, {
-    headers,
-    signal: AbortSignal.timeout(15000)
+    headers: headersAudius(),
+    signal: AbortSignal.timeout(20000)
   });
 
   if (!resposta.ok) {
-    throw new Error(`Audius respondeu com HTTP ${resposta.status}`);
+    throw new Error(`Erro na busca Audius: HTTP ${resposta.status}`);
   }
 
   const dados = await resposta.json();
 
-  return (dados.data || []).filter(
-    musica => musica.id && musica.title &&
+  if (!Array.isArray(dados.data)) {
+    throw new Error('A resposta da busca Audius veio em formato inesperado.');
+  }
+
+  return dados.data.filter(musica =>
+    musica.id &&
+    musica.title &&
     musica.is_streamable !== false
   );
 }
@@ -69,44 +76,45 @@ function criarFila(guildId, canal) {
     musicas: [],
     atual: null,
     volume: 0.5,
-    processo: null
+    processo: null,
+    iniciando: false
   };
 
   player.on(AudioPlayerStatus.Idle, () => {
     fila.atual = null;
     fila.processo = null;
-    tocarProxima(fila);
+    void tocarProxima(fila);
   });
 
   player.on('error', erro => {
-    console.error('Erro no player:', erro);
+    console.error('Erro no player de áudio:', erro);
 
     fila.processo?.kill();
     fila.processo = null;
     fila.atual = null;
 
     fila.canal.send(
-      '⚠️ Erro ao reproduzir a faixa. Tentando a próxima...'
+      '⚠️ Ocorreu um erro no áudio. Vou tentar a próxima música.'
     ).catch(() => {});
 
-    tocarProxima(fila);
+    void tocarProxima(fila);
   });
 
   filas.set(guildId, fila);
-
   return fila;
 }
 
 async function conectar(message, fila) {
-  const canal = message.member.voice.channel;
+  const canal = message.member?.voice?.channel;
 
   if (!canal) {
     await message.reply('🔊 Entre em um canal de voz primeiro!');
     return false;
   }
 
-  if (fila.connection) {
+  try {
     if (
+      fila.connection &&
       fila.connection.state.status !== VoiceConnectionStatus.Destroyed
     ) {
       if (fila.connection.joinConfig.channelId !== canal.id) {
@@ -116,20 +124,26 @@ async function conectar(message, fila) {
         return false;
       }
 
+      if (fila.connection.state.status !== VoiceConnectionStatus.Ready) {
+        await entersState(
+          fila.connection,
+          VoiceConnectionStatus.Ready,
+          20000
+        );
+      }
+
       return true;
     }
-  }
 
-  fila.connection = joinVoiceChannel({
-    channelId: canal.id,
-    guildId: message.guild.id,
-    adapterCreator: message.guild.voiceAdapterCreator,
-    selfDeaf: true
-  });
+    fila.connection = joinVoiceChannel({
+      channelId: canal.id,
+      guildId: message.guild.id,
+      adapterCreator: message.guild.voiceAdapterCreator,
+      selfDeaf: true
+    });
 
-  fila.connection.subscribe(fila.player);
+    fila.connection.subscribe(fila.player);
 
-  try {
     await entersState(
       fila.connection,
       VoiceConnectionStatus.Ready,
@@ -138,38 +152,41 @@ async function conectar(message, fila) {
 
     return true;
   } catch (erro) {
-    console.error('Erro na conexão de voz:', erro);
+    console.error('Erro ao conectar na voz:', erro);
 
-    fila.connection.destroy();
+    fila.connection?.destroy();
     fila.connection = null;
 
     await message.reply(
-      '❌ Não consegui conectar. Confira minhas permissões de voz.'
+      '❌ Não consegui conectar ao canal de voz. Confira as permissões.'
     );
 
     return false;
   }
 }
 
-function tocarProxima(fila) {
-  if (fila.musicas.length === 0) {
-    fila.atual = null;
-    return;
+async function iniciarFaixa(fila, musica) {
+  if (!ffmpegPath) {
+    throw new Error('O FFmpeg não foi encontrado.');
   }
 
-  const musica = fila.musicas.shift();
-  fila.atual = musica;
+  const url = new URL(
+    `${API}/tracks/${encodeURIComponent(musica.id)}/stream`
+  );
 
-  const url =
-    `${API}/tracks/${encodeURIComponent(musica.id)}/stream`;
+  const resposta = await fetch(url, {
+    headers: headersAudius(),
+    signal: AbortSignal.timeout(20000)
+  });
+
+  if (!resposta.ok || !resposta.body) {
+    throw new Error(`Não consegui abrir o áudio: HTTP ${resposta.status}`);
+  }
 
   const processo = spawn(ffmpegPath, [
     '-hide_banner',
-    '-loglevel', 'error',
-    '-reconnect', '1',
-    '-reconnect_streamed', '1',
-    '-reconnect_delay_max', '5',
-    '-i', url,
+    '-loglevel', 'warning',
+    '-i', 'pipe:0',
     '-vn',
     '-c:a', 'libopus',
     '-b:a', '96k',
@@ -178,10 +195,61 @@ function tocarProxima(fila) {
     '-f', 'ogg',
     'pipe:1'
   ], {
-    stdio: ['ignore', 'pipe', 'ignore']
+    stdio: ['pipe', 'pipe', 'pipe']
   });
 
   fila.processo = processo;
+
+  let erroFFmpeg = '';
+
+  processo.stderr.on('data', dados => {
+    erroFFmpeg += dados.toString();
+
+    if (erroFFmpeg.length > 4000) {
+      erroFFmpeg = erroFFmpeg.slice(-4000);
+    }
+  });
+
+  processo.on('error', erro => {
+    console.error('Falha ao iniciar FFmpeg:', erro);
+
+    if (fila.atual?.id === musica.id) {
+      fila.player.stop(true);
+      fila.atual = null;
+      fila.processo = null;
+      void tocarProxima(fila);
+    }
+  });
+
+  processo.on('close', codigo => {
+    if (codigo !== 0) {
+      console.error('FFmpeg encerrou com código:', codigo);
+      console.error('Detalhes FFmpeg:', erroFFmpeg);
+
+      if (fila.atual?.id === musica.id) {
+        fila.canal.send(
+          '⚠️ Não consegui transmitir essa faixa. Verifique os logs do Render.'
+        ).catch(() => {});
+
+        if (fila.player.state.status !== AudioPlayerStatus.Idle) {
+          fila.player.stop(true);
+        } else {
+          fila.atual = null;
+          fila.processo = null;
+          void tocarProxima(fila);
+        }
+      }
+    }
+  });
+
+  const entrada = Readable.fromWeb(resposta.body);
+
+  entrada.on('error', erro => {
+    console.error('Erro recebendo áudio do Audius:', erro);
+    processo.kill();
+  });
+
+  entrada.pipe(processo.stdin);
 
   const recurso = createAudioResource(processo.stdout, {
     inputType: StreamType.OggOpus,
@@ -190,17 +258,50 @@ function tocarProxima(fila) {
 
   recurso.volume.setVolume(fila.volume);
 
-  processo.on('error', erro => {
-    console.error('Erro no FFmpeg:', erro);
-  });
-
   fila.player.play(recurso);
+}
 
-  fila.canal.send(
-    `🎶 **Tocando agora:** ${musica.title}\n` +
-    `🎤 **Artista:** ${musica.artist}\n` +
-    `⏱️ **Duração:** ${formatarTempo(musica.duration)}`
-  ).catch(() => {});
+async function tocarProxima(fila) {
+  if (fila.iniciando || fila.atual || fila.musicas.length === 0) {
+    return;
+  }
+
+  fila.iniciando = true;
+
+  try {
+    while (fila.musicas.length > 0) {
+      const musica = fila.musicas.shift();
+      fila.atual = musica;
+
+      try {
+        await iniciarFaixa(fila, musica);
+
+        await fila.canal.send(
+          `🎶 **Iniciando:** ${musica.title}\n` +
+          `🎤 **Artista:** ${musica.artist}\n` +
+          `⏱️ **Duração:** ${formatarTempo(musica.duration)}`
+        ).catch(() => {});
+
+        return;
+      } catch (erro) {
+        console.error('Erro ao iniciar faixa:', erro);
+
+        fila.processo?.kill();
+        fila.processo = null;
+        fila.atual = null;
+
+        await fila.canal.send(
+          `⚠️ Não consegui iniciar **${musica.title}**. Tentando outra faixa.`
+        ).catch(() => {});
+      }
+    }
+  } finally {
+    fila.iniciando = false;
+
+    if (!fila.atual && fila.musicas.length > 0) {
+      void tocarProxima(fila);
+    }
+  }
 }
 
 async function adicionarMusica(message, musica) {
@@ -220,12 +321,7 @@ async function adicionarMusica(message, musica) {
     `✅ **${musica.title}** foi adicionada à fila!`
   );
 
-  if (
-    fila.player.state.status === AudioPlayerStatus.Idle &&
-    !fila.atual
-  ) {
-    tocarProxima(fila);
-  }
+  void tocarProxima(fila);
 }
 
 async function atenderMusica(message) {
@@ -265,7 +361,7 @@ async function atenderMusica(message) {
 
       if (!resultados.length) {
         await message.reply(
-          '😕 Não encontrei músicas com esse nome no catálogo.'
+          '😕 Não encontrei músicas disponíveis com esse nome no Audius.'
         );
         return true;
       }
@@ -290,7 +386,7 @@ async function atenderMusica(message) {
 
       const lista = resultados.map((musica, i) =>
         `**${i + 1}.** ${musica.title}\n` +
-        `   🎤 ${musica.user?.name || 'Artista desconhecido'} — ` +
+        `🎤 ${musica.user?.name || 'Artista desconhecido'} — ` +
         `${formatarTempo(musica.duration)}`
       ).join('\n\n');
 
@@ -336,7 +432,7 @@ async function atenderMusica(message) {
     const fila = filas.get(message.guild.id);
 
     if (!fila) {
-      await message.reply('🎵 Não existe uma reprodução ativa.');
+      await message.reply('🎵 Não existe uma fila criada ainda.');
       return true;
     }
 
@@ -348,7 +444,7 @@ async function atenderMusica(message) {
         : 'A fila está vazia.';
 
       await message.reply(
-        `🎵 **Tocando:** ${fila.atual?.title || 'Nada'}\n\n` +
+        `🎵 **Tocando/preparando:** ${fila.atual?.title || 'Nada'}\n\n` +
         `**Próximas músicas:**\n${lista}`
       );
 
@@ -361,7 +457,6 @@ async function atenderMusica(message) {
       } else {
         await message.reply('⚠️ Não há música tocando.');
       }
-
       return true;
     }
 
@@ -371,7 +466,6 @@ async function atenderMusica(message) {
       } else {
         await message.reply('⚠️ Não há música pausada.');
       }
-
       return true;
     }
 
@@ -380,9 +474,8 @@ async function atenderMusica(message) {
         await message.reply('⚠️ Não há música tocando.');
       } else {
         await message.reply('⏭️ Pulando música...');
-        fila.player.stop();
+        fila.player.stop(true);
       }
-
       return true;
     }
 
@@ -401,7 +494,6 @@ async function atenderMusica(message) {
       }
 
       await message.reply(`🔊 Volume ajustado para ${valor}%.`);
-
       return true;
     }
 
