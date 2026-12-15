@@ -22,6 +22,11 @@ const {
   atenderPainelAdmin
 } = require('./sistemas/admin');
 
+const {
+  criarPainelComandos,
+  atenderPainelComandos
+} = require('./sistemas/painel_comandos');
+
 const { processarExperiencia } = require('./sistemas/experiencia');
 
 const {
@@ -55,7 +60,6 @@ function carregarSistemasAutomaticos() {
       delete require.cache[require.resolve(caminho)];
 
       const sistema = require(caminho);
-
       sistemasAutomaticos.push(sistema);
 
       console.log(`✅ Sistema automático carregado: ${arquivo}`);
@@ -141,6 +145,7 @@ client.on('interactionCreate', async interaction => {
   try {
     if (!interaction.isButton()) return;
 
+    if (await atenderPainelComandos(interaction)) return;
     if (await atenderPainelAdmin(interaction)) return;
     if (await atenderTicket(interaction)) return;
     if (await atenderCargo(interaction)) return;
@@ -203,14 +208,15 @@ client.on('messageCreate', async message => {
         '**⚙️ GERAIS**\n' +
         '`!ping` — testar o bot\n' +
         '`!ajuda` — mostrar comandos\n' +
-        '`!configurarservidor` — organizar servidor\n\n' +
+        '`!configurarservidor` — organizar servidor\n' +
+        '`!painelcomandos` — abrir central de comandos\n\n' +
 
         '**🛡️ ADMINISTRAÇÃO**\n' +
         '`!admin` — painel administrativo\n' +
         '`!anunciar mensagem` — publicar anúncio\n' +
         '`!limpar quantidade` — limpar mensagens\n' +
         '`!advertir @membro motivo` — advertir membro\n' +
-        '`!historico @membro` — consultar advertências\n' +
+        '`!historico @membro` — consultar registros\n' +
         '`!timeout @membro minutos motivo` — timeout\n' +
         '`!expulsar @membro motivo` — expulsar membro\n' +
         '`!banir @membro motivo` — banir membro\n\n' +
@@ -234,7 +240,8 @@ client.on('messageCreate', async message => {
       '!admin',
       '!painel',
       '!paineltickets',
-      '!painelcargos'
+      '!painelcargos',
+      '!painelcomandos'
     ];
 
     if (comandosAdmin.includes(comando) && !ehAdministrador(message)) {
@@ -247,6 +254,35 @@ client.on('messageCreate', async message => {
     if (comando === '!configurarservidor') {
       await configurarServidor(message);
       return;
+    }
+
+    // PAINEL DE COMANDOS
+    if (comando === '!painelcomandos') {
+      const canal =
+        message.guild.channels.cache.find(
+          c => c.name === '🤖・comandos-bot'
+        ) ||
+        message.guild.channels.cache.find(
+          c => c.name === 'ℹ️・informações'
+        );
+
+      if (!canal) {
+        return message.reply(
+          '❌ Não encontrei o canal de comandos nem o de informações.'
+        );
+      }
+
+      const criado = await publicarPainel(
+        canal,
+        '🤖 CENTRAL DE COMANDOS',
+        criarPainelComandos
+      );
+
+      return message.reply(
+        criado
+          ? `✅ Central de comandos publicada em ${canal}.`
+          : `ℹ️ A central já está publicada em ${canal}.`
+      );
     }
 
     // PAINEL ADMINISTRATIVO
