@@ -12,13 +12,50 @@ const {
 const { spawn } = require('node:child_process');
 const ffmpegPath = require('ffmpeg-static');
 
-const filas = new Map();
+const API = 'https://api.audius.co/v1';
 
-function obterFila(guildId) {
-  return filas.get(guildId);
+const filas = new Map();
+const pesquisas = new Map();
+
+function formatarTempo(segundos) {
+  const s = Number(segundos) || 0;
+  const minutos = Math.floor(s / 60);
+  const resto = Math.floor(s % 60);
+
+  return `${minutos}:${String(resto).padStart(2, '0')}`;
 }
 
-function criarFila(guildId, canalTexto) {
+async function pesquisarMusicas(termo) {
+  const url = new URL(`${API}/tracks/search`);
+
+  url.searchParams.set('query', termo);
+  url.searchParams.set('limit', '5');
+  url.searchParams.set('sort_method', 'relevant');
+
+  const headers = {};
+
+  if (process.env.AUDIUS_API_KEY) {
+    headers['x-api-key'] = process.env.AUDIUS_API_KEY;
+  }
+
+  const resposta = await fetch(url, {
+    headers,
+    signal: AbortSignal.timeout(15000)
+  });
+
+  if (!resposta.ok) {
+    throw new Error(`Audius respondeu com HTTP ${resposta.status}`);
+  }
+
+  const dados = await resposta.json();
+
+  return (dados.data || []).filter(
+    musica => musica.id && musica.title &&
+    musica.is_streamable !== false
+  );
+}
+
+function criarFila(guildId, canal) {
   const player = createAudioPlayer({
     behaviors: {
       noSubscriber: NoSubscriberBehavior.Pause
@@ -26,10 +63,9 @@ function criarFila(guildId, canalTexto) {
   });
 
   const fila = {
-    guildId,
-    canalTexto,
     player,
     connection: null,
+    canal,
     musicas: [],
     atual: null,
     volume: 0.5,
@@ -42,46 +78,50 @@ function criarFila(guildId, canalTexto) {
     tocarProxima(fila);
   });
 
-  player.on('error', error => {
-    console.error('Erro no player:', error.message);
+  player.on('error', erro => {
+    console.error('Erro no player:', erro);
 
-    fila.canalTexto.send(
-      '⚠️ Não foi possível reproduzir esse áudio. Pulando para a próxima música.'
+    fila.processo?.kill();
+    fila.processo = null;
+    fila.atual = null;
+
+    fila.canal.send(
+      '⚠️ Erro ao reproduzir a faixa. Tentando a próxima...'
     ).catch(() => {});
 
-    fila.atual = null;
-    fila.processo = null;
     tocarProxima(fila);
   });
 
   filas.set(guildId, fila);
+
   return fila;
 }
 
-async function conectarVoz(message, fila) {
-  const canalVoz = message.member?.voice?.channel;
+async function conectar(message, fila) {
+  const canal = message.member.voice.channel;
 
-  if (!canalVoz) {
+  if (!canal) {
     await message.reply('🔊 Entre em um canal de voz primeiro!');
     return false;
   }
 
-  if (
-    fila.connection &&
-    fila.connection.state.status !== VoiceConnectionStatus.Destroyed
-  ) {
-    if (fila.connection.joinConfig.channelId !== canalVoz.id) {
-      await message.reply(
-        '⚠️ O bot já está conectado a outro canal de voz.'
-      );
-      return false;
-    }
+  if (fila.connection) {
+    if (
+      fila.connection.state.status !== VoiceConnectionStatus.Destroyed
+    ) {
+      if (fila.connection.joinConfig.channelId !== canal.id) {
+        await message.reply(
+          '⚠️ Já estou conectado em outro canal de voz.'
+        );
+        return false;
+      }
 
-    return true;
+      return true;
+    }
   }
 
   fila.connection = joinVoiceChannel({
-    channelId: canalVoz.id,
+    channelId: canal.id,
     guildId: message.guild.id,
     adapterCreator: message.guild.voiceAdapterCreator,
     selfDeaf: true
@@ -93,18 +133,18 @@ async function conectarVoz(message, fila) {
     await entersState(
       fila.connection,
       VoiceConnectionStatus.Ready,
-      20_000
+      20000
     );
 
     return true;
-  } catch (error) {
-    console.error('Erro ao conectar:', error);
+  } catch (erro) {
+    console.error('Erro na conexão de voz:', erro);
 
     fila.connection.destroy();
     fila.connection = null;
 
     await message.reply(
-      '❌ Não consegui conectar ao canal de voz. Verifique minhas permissões.'
+      '❌ Não consegui conectar. Confira minhas permissões de voz.'
     );
 
     return false;
@@ -120,10 +160,16 @@ function tocarProxima(fila) {
   const musica = fila.musicas.shift();
   fila.atual = musica;
 
+  const url =
+    `${API}/tracks/${encodeURIComponent(musica.id)}/stream`;
+
   const processo = spawn(ffmpegPath, [
     '-hide_banner',
     '-loglevel', 'error',
-    '-i', musica.url,
+    '-reconnect', '1',
+    '-reconnect_streamed', '1',
+    '-reconnect_delay_max', '5',
+    '-i', url,
     '-vn',
     '-c:a', 'libopus',
     '-b:a', '96k',
@@ -144,67 +190,34 @@ function tocarProxima(fila) {
 
   recurso.volume.setVolume(fila.volume);
 
-  processo.on('error', error => {
-    console.error('Erro no FFmpeg:', error.message);
+  processo.on('error', erro => {
+    console.error('Erro no FFmpeg:', erro);
   });
 
   fila.player.play(recurso);
 
-  fila.canalTexto.send(
-    `🎶 **Tocando agora:** ${musica.nome}\n👤 Pedido por: ${musica.autor}`
+  fila.canal.send(
+    `🎶 **Tocando agora:** ${musica.title}\n` +
+    `🎤 **Artista:** ${musica.artist}\n` +
+    `⏱️ **Duração:** ${formatarTempo(musica.duration)}`
   ).catch(() => {});
 }
 
-async function tocar(message) {
-  const anexo = message.attachments.first();
-
-  if (!anexo) {
-    await message.reply(
-      '📎 Envie um arquivo de áudio anexado junto com `!play`.'
-    );
-    return;
-  }
-
-  const tipo = anexo.contentType || '';
-  const extensao = anexo.name?.split('.').pop()?.toLowerCase();
-
-  const formatos = [
-    'mp3', 'wav', 'ogg', 'opus', 'm4a', 'aac', 'flac'
-  ];
-
-  const ehAudio =
-    tipo.startsWith('audio/') ||
-    formatos.includes(extensao);
-
-  if (!ehAudio) {
-    await message.reply('❌ Esse arquivo não parece ser um áudio compatível.');
-    return;
-  }
-
-  if (!ffmpegPath) {
-    await message.reply('❌ O FFmpeg não está disponível no servidor.');
-    return;
-  }
-
-  let fila = obterFila(message.guild.id);
+async function adicionarMusica(message, musica) {
+  let fila = filas.get(message.guild.id);
 
   if (!fila) {
     fila = criarFila(message.guild.id, message.channel);
   }
 
-  const conectado = await conectarVoz(message, fila);
+  const conectado = await conectar(message, fila);
 
   if (!conectado) return;
 
-  fila.musicas.push({
-    nome: anexo.name || 'Áudio enviado',
-    url: anexo.url,
-    autor: message.author.username
-  });
+  fila.musicas.push(musica);
 
   await message.reply(
-    `✅ **${anexo.name || 'Áudio'}** foi adicionada à fila!\n` +
-    `🎵 Posição na fila: ${fila.musicas.length + (fila.atual ? 1 : 0)}`
+    `✅ **${musica.title}** foi adicionada à fila!`
   );
 
   if (
@@ -220,118 +233,208 @@ async function atenderMusica(message) {
 
   const partes = message.content.trim().split(/\s+/);
   const comando = partes[0].toLowerCase();
-  const subcomando = (partes[1] || '').toLowerCase();
+  const argumento = partes.slice(1).join(' ');
 
-  if (!['!play', '!pular', '!pausar', '!continuar',
-        '!parar', '!fila', '!volume', '!sair'].includes(comando)) {
-    return false;
-  }
+  const comandos = [
+    '!play',
+    '!buscar',
+    '!tocar',
+    '!fila',
+    '!pausar',
+    '!continuar',
+    '!pular',
+    '!parar',
+    '!sair',
+    '!volume'
+  ];
 
-  let fila = obterFila(message.guild.id);
+  if (!comandos.includes(comando)) return false;
 
-  if (comando === '!play') {
-    await tocar(message);
-    return true;
-  }
+  try {
+    if (comando === '!play' || comando === '!buscar') {
+      if (!argumento) {
+        await message.reply(
+          '🎵 Digite o nome da música. Exemplo: `!play lofi hip hop`'
+        );
+        return true;
+      }
 
-  if (!fila) {
-    await message.reply('🎵 Não existe nenhuma reprodução ativa.');
-    return true;
-  }
+      await message.channel.sendTyping();
 
-  if (comando === '!pausar') {
-    if (fila.player.pause()) {
-      await message.reply('⏸️ Música pausada.');
-    } else {
-      await message.reply('⚠️ Não há música tocando.');
-    }
-    return true;
-  }
+      const resultados = await pesquisarMusicas(argumento);
 
-  if (comando === '!continuar') {
-    if (fila.player.unpause()) {
-      await message.reply('▶️ Reprodução retomada.');
-    } else {
-      await message.reply('⚠️ Não há música pausada.');
-    }
-    return true;
-  }
+      if (!resultados.length) {
+        await message.reply(
+          '😕 Não encontrei músicas com esse nome no catálogo.'
+        );
+        return true;
+      }
 
-  if (comando === '!pular') {
-    if (!fila.atual) {
-      await message.reply('⚠️ Não há música tocando.');
-    } else {
-      await message.reply('⏭️ Pulando música...');
-      fila.player.stop();
-    }
-    return true;
-  }
+      pesquisas.set(
+        `${message.guild.id}:${message.author.id}`,
+        resultados
+      );
 
-  if (comando === '!parar') {
-    fila.musicas = [];
-    fila.atual = null;
-    fila.processo?.kill();
-    fila.processo = null;
-    fila.player.stop(true);
+      if (comando === '!play') {
+        const primeira = resultados[0];
 
-    await message.reply('⏹️ Reprodução e fila encerradas.');
-    return true;
-  }
+        await adicionarMusica(message, {
+          id: primeira.id,
+          title: primeira.title,
+          artist: primeira.user?.name || 'Artista desconhecido',
+          duration: primeira.duration
+        });
 
-  if (comando === '!fila') {
-    const lista = fila.musicas.length
-      ? fila.musicas.map((m, i) =>
-          `**${i + 1}.** ${m.nome} — ${m.autor}`
-        ).join('\n')
-      : 'A fila está vazia.';
+        return true;
+      }
 
-    await message.reply({
-      embeds: [{
-        color: 0x5865F2,
-        title: '🎵 Fila de Reprodução',
-        description:
-          `**Tocando:** ${fila.atual?.nome || 'Nada no momento'}\n\n` +
-          `**Próximas músicas:**\n${lista}`
-      }]
-    });
-    return true;
-  }
+      const lista = resultados.map((musica, i) =>
+        `**${i + 1}.** ${musica.title}\n` +
+        `   🎤 ${musica.user?.name || 'Artista desconhecido'} — ` +
+        `${formatarTempo(musica.duration)}`
+      ).join('\n\n');
 
-  if (comando === '!volume') {
-    const valor = Number(subcomando);
+      await message.reply(
+        `🔎 **Resultados encontrados:**\n\n${lista}\n\n` +
+        'Escolha com `!tocar 1`, `!tocar 2` e assim por diante.'
+      );
 
-    if (!Number.isInteger(valor) || valor < 0 || valor > 100) {
-      await message.reply('🔊 Use `!volume 0` até `!volume 100`.');
       return true;
     }
 
-    fila.volume = valor / 100;
+    if (comando === '!tocar') {
+      const numero = Number(argumento);
 
-    const recurso = fila.player.state.resource;
+      if (!Number.isInteger(numero) || numero < 1 || numero > 5) {
+        await message.reply('Use `!tocar 1` até `!tocar 5`.');
+        return true;
+      }
 
-    if (recurso?.volume) {
-      recurso.volume.setVolume(fila.volume);
+      const resultados = pesquisas.get(
+        `${message.guild.id}:${message.author.id}`
+      );
+
+      if (!resultados || !resultados[numero - 1]) {
+        await message.reply(
+          '❌ Faça uma pesquisa primeiro usando `!buscar nome`.'
+        );
+        return true;
+      }
+
+      const musica = resultados[numero - 1];
+
+      await adicionarMusica(message, {
+        id: musica.id,
+        title: musica.title,
+        artist: musica.user?.name || 'Artista desconhecido',
+        duration: musica.duration
+      });
+
+      return true;
     }
 
-    await message.reply(`🔊 Volume ajustado para ${valor}%.`);
-    return true;
+    const fila = filas.get(message.guild.id);
+
+    if (!fila) {
+      await message.reply('🎵 Não existe uma reprodução ativa.');
+      return true;
+    }
+
+    if (comando === '!fila') {
+      const lista = fila.musicas.length
+        ? fila.musicas.map((m, i) =>
+            `**${i + 1}.** ${m.title} — ${m.artist}`
+          ).join('\n')
+        : 'A fila está vazia.';
+
+      await message.reply(
+        `🎵 **Tocando:** ${fila.atual?.title || 'Nada'}\n\n` +
+        `**Próximas músicas:**\n${lista}`
+      );
+
+      return true;
+    }
+
+    if (comando === '!pausar') {
+      if (fila.player.pause()) {
+        await message.reply('⏸️ Música pausada.');
+      } else {
+        await message.reply('⚠️ Não há música tocando.');
+      }
+
+      return true;
+    }
+
+    if (comando === '!continuar') {
+      if (fila.player.unpause()) {
+        await message.reply('▶️ Reprodução retomada.');
+      } else {
+        await message.reply('⚠️ Não há música pausada.');
+      }
+
+      return true;
+    }
+
+    if (comando === '!pular') {
+      if (!fila.atual) {
+        await message.reply('⚠️ Não há música tocando.');
+      } else {
+        await message.reply('⏭️ Pulando música...');
+        fila.player.stop();
+      }
+
+      return true;
+    }
+
+    if (comando === '!volume') {
+      const valor = Number(argumento);
+
+      if (!Number.isInteger(valor) || valor < 0 || valor > 100) {
+        await message.reply('Use `!volume 0` até `!volume 100`.');
+        return true;
+      }
+
+      fila.volume = valor / 100;
+
+      if (fila.player.state.resource?.volume) {
+        fila.player.state.resource.volume.setVolume(fila.volume);
+      }
+
+      await message.reply(`🔊 Volume ajustado para ${valor}%.`);
+
+      return true;
+    }
+
+    if (comando === '!parar' || comando === '!sair') {
+      fila.musicas = [];
+      fila.atual = null;
+
+      fila.processo?.kill();
+      fila.processo = null;
+
+      fila.player.stop(true);
+
+      if (comando === '!sair') {
+        fila.connection?.destroy();
+        filas.delete(message.guild.id);
+
+        await message.reply('👋 Saí do canal de voz.');
+      } else {
+        await message.reply('⏹️ Reprodução encerrada e fila limpa.');
+      }
+
+      return true;
+    }
+
+  } catch (erro) {
+    console.error('Erro no sistema de música:', erro);
+
+    await message.reply(
+      '❌ Não consegui executar essa operação. Confira os logs do Render.'
+    ).catch(() => {});
   }
 
-  if (comando === '!sair') {
-    fila.musicas = [];
-    fila.atual = null;
-    fila.processo?.kill();
-    fila.processo = null;
-    fila.player.stop(true);
-
-    fila.connection?.destroy();
-    filas.delete(message.guild.id);
-
-    await message.reply('👋 Saí do canal de voz.');
-    return true;
-  }
-
-  return false;
+  return true;
 }
 
 module.exports = {
