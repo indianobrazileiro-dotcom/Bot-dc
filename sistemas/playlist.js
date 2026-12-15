@@ -1,17 +1,41 @@
 const API_AUDIUS = 'https://api.audius.co/v1';
 
+const {
+  adicionarVariasMusicas
+} = require('./musica');
+
+// =====================================
+// VALIDAR LINK DO SPOTIFY
+// =====================================
+
 function extrairIdPlaylist(link) {
-  const url = new URL(link);
+  let url;
+
+  try {
+    url = new URL(link);
+  } catch {
+    throw new Error('O link informado não é válido.');
+  }
 
   if (
     url.hostname !== 'open.spotify.com' ||
     !url.pathname.startsWith('/playlist/')
   ) {
-    throw new Error('Link de playlist do Spotify inválido.');
+    throw new Error('Envie um link válido de playlist do Spotify.');
   }
 
-  return url.pathname.split('/')[2];
+  const id = url.pathname.split('/')[2];
+
+  if (!id) {
+    throw new Error('Não consegui identificar a playlist.');
+  }
+
+  return id;
 }
+
+// =====================================
+// LER MÚSICAS DA PLAYLIST
+// =====================================
 
 async function buscarFaixasSpotify(link) {
   const id = extrairIdPlaylist(link);
@@ -32,7 +56,9 @@ async function buscarFaixasSpotify(link) {
   const html = await resposta.text();
 
   const encontrados = [];
-  const padrao = /"track"\s*:\s*\{[\s\S]*?"name"\s*:\s*"((?:\\.|[^"\\])*)"[\s\S]*?"artists"\s*:\s*\[\s*\{[\s\S]*?"name"\s*:\s*"((?:\\.|[^"\\])*)"/g;
+
+  const padrao =
+    /"track"\s*:\s*\{[\s\S]*?"name"\s*:\s*"((?:\\.|[^"\\])*)"[\s\S]*?"artists"\s*:\s*\[\s*\{[\s\S]*?"name"\s*:\s*"((?:\\.|[^"\\])*)"/g;
 
   let resultado;
 
@@ -47,14 +73,15 @@ async function buscarFaixasSpotify(link) {
       });
     }
 
-    if (encontrados.length >= 100) break;
+    if (encontrados.length >= 50) break;
   }
 
   const unicas = [];
   const vistos = new Set();
 
   for (const faixa of encontrados) {
-    const chave = `${faixa.titulo.toLowerCase()}-${faixa.artista.toLowerCase()}`;
+    const chave =
+      `${faixa.titulo.toLowerCase()}-${faixa.artista.toLowerCase()}`;
 
     if (!vistos.has(chave)) {
       vistos.add(chave);
@@ -64,12 +91,16 @@ async function buscarFaixasSpotify(link) {
 
   if (!unicas.length) {
     throw new Error(
-      'Não consegui ler as músicas. O Spotify pode ter bloqueado o acesso à página.'
+      'Não consegui ler as músicas. O Spotify pode ter bloqueado o acesso à playlist.'
     );
   }
 
   return unicas;
 }
+
+// =====================================
+// PESQUISAR NO AUDIUS
+// =====================================
 
 async function buscarNoAudius(titulo, artista) {
   const url = new URL(`${API_AUDIUS}/tracks/search`);
@@ -78,7 +109,14 @@ async function buscarNoAudius(titulo, artista) {
   url.searchParams.set('limit', '5');
   url.searchParams.set('sort_method', 'relevant');
 
+  const headers = {};
+
+  if (process.env.AUDIUS_API_KEY) {
+    headers['x-api-key'] = process.env.AUDIUS_API_KEY;
+  }
+
   const resposta = await fetch(url, {
+    headers,
     signal: AbortSignal.timeout(20000)
   });
 
@@ -96,8 +134,19 @@ async function buscarNoAudius(titulo, artista) {
 
   if (!resultados.length) return null;
 
-  return resultados[0];
+  const musica = resultados[0];
+
+  return {
+    id: musica.id,
+    title: musica.title,
+    artist: musica.user?.name || artista,
+    duration: musica.duration || 0
+  };
 }
+
+// =====================================
+// IMPORTAR PLAYLIST
+// =====================================
 
 async function importarPlaylist(link) {
   const faixas = await buscarFaixasSpotify(link);
@@ -113,17 +162,17 @@ async function importarPlaylist(link) {
       );
 
       if (musica) {
-        encontradas.push({
-          id: musica.id,
-          title: musica.title,
-          artist: musica.user?.name || faixa.artista,
-          duration: musica.duration
-        });
+        encontradas.push(musica);
       } else {
         naoEncontradas.push(faixa);
       }
+
     } catch (erro) {
-      console.error('Erro ao procurar faixa:', erro.message);
+      console.error(
+        `Erro procurando ${faixa.titulo}:`,
+        erro.message
+      );
+
       naoEncontradas.push(faixa);
     }
   }
@@ -135,6 +184,90 @@ async function importarPlaylist(link) {
   };
 }
 
+// =====================================
+// COMANDO !PLAYLIST
+// =====================================
+
+async function atenderPlaylist(message) {
+  if (!message.guild || message.author.bot) {
+    return false;
+  }
+
+  const partes = message.content.trim().split(/\s+/);
+  const comando = partes[0].toLowerCase();
+
+  if (comando !== '!playlist') {
+    return false;
+  }
+
+  const link = partes[1];
+
+  if (!link) {
+    await message.reply(
+      '🎵 Envie o link de uma playlist pública do Spotify.\n' +
+      'Exemplo: `!playlist https://open.spotify.com/playlist/ID`'
+    );
+
+    return true;
+  }
+
+  try {
+    await message.channel.sendTyping();
+
+    await message.reply(
+      '🔎 Estou lendo sua playlist e procurando as músicas no Audius. Isso pode demorar um pouco!'
+    );
+
+    const resultado = await importarPlaylist(link);
+
+    if (!resultado.encontradas.length) {
+      await message.channel.send(
+        '😕 Não encontrei nenhuma faixa disponível no Audius.'
+      );
+
+      return true;
+    }
+
+    const fila = await adicionarVariasMusicas(
+      message,
+      resultado.encontradas
+    );
+
+    if (!fila.sucesso) {
+      return true;
+    }
+
+    if (resultado.naoEncontradas.length > 0) {
+      await message.channel.send(
+        `⚠️ Não encontrei **${resultado.naoEncontradas.length}** ` +
+        `de ${resultado.total} músicas no Audius.`
+      );
+    }
+
+    await message.channel.send(
+      `✅ Importação concluída!\n` +
+      `📀 Faixas lidas: **${resultado.total}**\n` +
+      `🎵 Faixas adicionadas: **${fila.adicionadas}**\n` +
+      `❌ Não encontradas: **${resultado.naoEncontradas.length}**`
+    );
+
+  } catch (erro) {
+    console.error('Erro na playlist:', erro);
+
+    await message.channel.send(
+      `❌ Não consegui importar a playlist.\n` +
+      `Motivo: ${erro.message}`
+    ).catch(() => {});
+  }
+
+  return true;
+}
+
+// =====================================
+// EXPORTAÇÕES
+// =====================================
+
 module.exports = {
-  importarPlaylist
+  importarPlaylist,
+  atenderPlaylist
 };
